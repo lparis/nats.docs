@@ -3,35 +3,37 @@
 Subject mapping and transforms is a powerful feature of the NATS server. Transformations (we will use mapping and transform interchangeably) apply to various situations when messages are generated and ingested, acting as translations and in some scenarios as filters. 
 
 {% hint style="warning" %}
-Mapping and transforms is an advanced topic. Before proceeding, please ensure you understand NATS concepts like clusters, accounts and streams.
+Subject mapping and transforms is an advanced topic. Before proceeding, ensure you understand fundamental NATS concepts including subject-based addressing, server configuration, clusters, accounts, leaf nodes, and streams.
 {% endhint %}
 
-**Transforms can be defined (for details see below):**
-* On the root of the config file (applying to the default $G account). Applying to all matching messages entering through client or leaf node connection into this account. Non-matching subjects will be unchanged.
-* On the individual account level following the same rules as above.
-* On subjects, which are imported into an account.
-* In [JetStream](#subject-mapping-and-transforms-in-streams) context:
-    * On messages imported by streams
-    * On messages republished by JetStream
-    * On messages copied to a stream via a source or mirror. For this purpose, the transform acts as a filter.
+**Transforms can be defined at the following levels or scopes:**
 
-**Transforms may be used for:**
-* Translating between namespaces. E.g. when mapping between accounts, but also when clusters and leaf nodes implement different semantics for the same subject. 
-* Suppressing subjects. E.g. Temporarily for testing.
+* *Cluster* -- On the root of the config file (applying to the default $G account). This transform applies to all matching messages entering the server through a client or leaf node connection into the global account. Non-matching subjects will be ignored (unchanged).
+* *Account* -- On the individual account level following the same rules as server/cluster.
+* *Subject* -- On subjects which are imported into an account.
+* *JetStream* -- In [JetStream](#subject-mapping-and-transforms-in-streams) context:
+    * On messages ingested by streams
+    * On messages republished by JetStream
+    * On messages copied to a stream via a source or mirror where the transform acts as a filter
+
+**Transforms may be used for many purposes, including:**
+
+* Translating between namespaces, for example, when mapping between accounts, but also when clusters and leaf nodes implement different semantics for the same subject. 
+* Suppressing subjects, for example, temporarily for testing.
 * For backward compatibility after changing the subject naming hierarchy.
 * Merging subjects together.
-* [Disambiguation and isolation on super-clusters or leaf nodes](#cluster-scoped-mappings), by using different transforms in different clusters and leaf nodes.
-* Testing. E.g. merging a test subject temporarily into a production subject or rerouting a production subject away from a production consumer.
-* [Partitioning subjects](#deterministic-subject-token-partitioning) and JetStream streams
-* [Filtering](#subject-mapping-and-transforms-in-streams) messages copied (sourced/mirrored) into a JetStream stream
-* [Chaos testing and sampling. Mappings can be weighted](#weighted-mappings). Allowing for a certain percentage of messages to be rerouted, simulating loss, failure etc.
-* ...
+* [Subject disambiguation and isolation on superclusters or leaf nodes](#cluster-scoped-mappings), by using different transforms in different clusters and leaf nodes.
+* Testing, for example, merging a test subject temporarily into a production subject or rerouting a production subject away from a production consumer.
+* [Partitioning subjects](#deterministic-subject-token-partitioning) and JetStream streams.
+* [Filtering](#subject-mapping-and-transforms-in-streams) messages copied (sourced/mirrored) into a JetStream stream.
+* [Chaos testing and sampling. For example, mappings can be weighted](#weighted-mappings), allowing for a certain percentage of messages to be rerouted, simulating loss, failure etc.
+* And many more, the list is not exhaustive. Subject mappings and transforms can be used to satisfy a myriad of use cases, from simple to complex.
 
 **Priority and sequence of operations** 
 
-* Transforms are applied as soon as a message enters the scope in which the transform was defined (cluster, account, leaf node, stream) and independent of how they arrived (publish by client, passing through gateway, stream import, stream source/mirror). And before any routing or subscription interest is applied. The message will appear as if published from the transformed subject under all circumstances.
+* Transforms are applied as soon as a message enters the scope in which the transform was defined (cluster, account, leaf node, stream), independent of how they arrived (publish by client, passing through gateway, stream import, stream source/mirror), and before any routing or subscription interest is applied. The message will appear as if published from the transformed subject under all circumstances.
 
-* Transforms are **not applied recursively** in the same scope. This is necessary to prevent trivial loops. In the example below only the first matching rule is applied.
+* Transforms are **not applied recursively** in the same scope. This prevents trivial loops. In the example below only the first matching rule is applied. A message published to `transform.order` is mapped to `target.order` and stops. The second rule is not evaluated for the same message.
 
 ```shell
 mappings: {
@@ -41,12 +43,13 @@ mappings: {
 ```
 
 * Transforms are **applied in sequence** as they pass through different scopes. For example:
-    1. A subject is transformed while being published
+    1. A subject is transformed when published
     2. Routed to a leaf node and transformed when received on the leaf node
     3. Imported into a stream and stored under a transformed name
-    4. Republished from the stream to Core NATS under a final target subject
+    4. Republished from the stream to core NATS under a final target subject
     
-On a central cluster:
+Transformed when published on a hub cluster:
+
 ```
 server_name: "hub"
 cluster: { name: "hub" }
@@ -54,7 +57,9 @@ mappings: {
 	orders.* orders.central.{{wildcard(1)}}
 }
 ```
-OR
+
+OR, using `>` as an alternative to `*`:
+
 ```
 server_name: "hub"
 cluster: { name: "hub" }
@@ -63,7 +68,8 @@ mappings: {
 }
 ```
 
-On a leaf cluster    
+Transformed when received on a leaf node server:
+
 ```
 server_name: "store1"
 cluster: { name: "store1" }
@@ -72,7 +78,8 @@ mappings: {
 }
 ```
 
-A stream config on the leaf cluster   
+Transformed when imported into a stream on the leaf node, then republished to core NATS under the final target subject:
+
 ```
 {
   "name": "orders",
@@ -83,27 +90,63 @@ A stream config on the leaf cluster
   "republish": [
     {
       "src": "orders.*",
-      "dest": "orders.trace.{{wildcard(1)}}""
+      "dest": "orders.trace.{{wildcard(1)}}"
     }
   ],
 ```
 
 **Security**
 
-When using **config file-based account management** (not using JWT security), you can define the core NATS account level subject transforms in server configuration files, and simply need to reload the configuration whenever you change a transform for the change to take effect.
+When using **config file-based account management** (not using JWT security), you can define the core NATS account level subject transforms in server configuration files. Reload the configuration to apply the transformation changes.
 
-When using **operator JWT security** (distributed security) with the built-in resolver you define the transforms and the import/exports in the account JWT, so after modifying them, they will take effect as soon as you push the updated account JWT to the servers.
+When using **operator JWT security** (distributed security) with the built-in resolver, you define the transforms and the import/exports in the account JWT. The transforms will take effect as soon as you push the updated account JWT to the servers.
 
-**Testing and debugging** 
 
-{% hint style="info" %}
-You can easily test individual subject transform rules using the [`nats`](../using-nats/nats-tools/nats\_cli/) CLI tool command `nats server mapping`. See examples below.
-{% endhint %}
+**Testing and Debugging** 
 
-{% hint style="info" %}
-From NATS server 2.11 (and NATS versions published thereafter) the handling of subjects, including mappings can be observed with `nats trace`
+The [`nats`](../using-nats/nats-tools/nats\_cli/) CLI provides two ways to test and debug subject mappings and transforms before adding them to a server configuration: `nats server mapping` and `nats tracing`. Use one or both methods before implementing the target transform to verify expected results.
 
-In the example below a message is first disambiguated from `orders.device1.order1` -> `orders.hub.device1.order1`. Then imported into a stream and stored under its original name.
+You can test individual subject transform rules using the `nats server mapping`. This only tests mappings, it does not add them to the server.
+
+To use the `nats server mapping` command, provide the source subject, destination subject, and a test subject:
+
+```
+nats server mapping <source> <dest> <test-subject>
+```
+
+Where:
+
+- source: The pattern to match (can include wildcards)
+- dest: The transformation destination
+- test-subject: A concrete subject to test
+
+For example, to test a mapping from foo to bar:
+
+```
+nats server mapping foo bar foo
+```
+
+The output is `bar` which confirms that a message published to foo would be transformed to bar.
+
+If no test-subject is provided the command will operate in interactive mode:
+
+```
+nats server mapping foo bar
+> Enter subjects to test, empty subject terminates.
+
+? Subject foo
+> bar
+
+? Subject test
+> Error: no matching transforms available
+```
+
+Additional examples using the `nats server mapping` command are shown below.
+
+
+For NATS server v2.11.0 and later, the handling of subjects, including mappings and transforms, can be observed with the `nats trace` command. This is a diagnostic command that shows what would happen to a message without actually publishing one.
+
+In the example below, a message is first disambiguated from `orders.device1.order1` -> `orders.hub.device1.order1` and then imported into a stream and stored under its original name.
 
 ```shell
 nats trace orders.device1.order1
@@ -121,32 +164,11 @@ Egress Count:
 
   JetStream: 1
 ````
-{% endhint %}
 
+## Basic Mapping Examples
 
+Below is an example server config with subject mappings. Note that these example mappings apply to the default $G account. 
 
-## Simple mappings
-
-The example of `foo:bar` is straightforward. All messages the server receives on subject `foo` are remapped and can be received by clients subscribed to `bar`.
-
-```
-nats server mapping foo bar foo
-> bar
-```
-When no subject is provided the command will operate in interactive mode:
-
-```
-nats server mapping foo bar
-> Enter subjects to test, empty subject terminates.
->
-> ? Subject foo
-> bar
-
-> ? Subject test
-> Error: no matching transforms available
-```
-
-Example server config. Note that the mappings below apply only to the default $G account. 
 ```
 server_name: "hub"
 cluster: { name: "hub" }
@@ -156,7 +178,8 @@ mappings: {
 }
 ```
 
-Mapping a full wildcard
+Here is an example mapping using the multi-token wildcard (`>`):
+
 ```
 server_name: "hub"
 cluster: { name: "hub" }
@@ -165,7 +188,10 @@ mappings: {
 }
 ```
 
-With accounts. While this mapping applies to a specific account.
+NOTE: The multi-token wildcard (`>`) can be used ONCE in the source expression and must be present on the destination expression exactly once.
+
+
+Below is an example mapping for accounts. This mapping applies to a specific account.
 
 ```
 server_name: "hub"
@@ -181,37 +207,35 @@ accounts {
 }
 ```
 
-## Mapping a full wildcard '>'
-A full wildcard token can be used ONCE in source expression and must be present on the destination expression as well exactly once.
+## Prefixing a Subject
 
-Example: Prefixing a subject:
+The following example demonstrates how to transform a subject by adding a prefix. In this example, we map all subjects (`>`) to a destination that prepends `baz.`, so `bar.a.b` becomes `baz.bar.a.b`.
+
 ```
 nats server mapping ">"  "baz.>" bar.a.b
-> baz.bar.b.a
+> baz.bar.a.b
 ```
 
+## Subject Token Reordering
 
+NATS server versions 2.8.0 and later support subject token reordering where the order of tokens in a subject can be repositioned.
 
-## Subject token reordering
+Wildcard tokens may be referenced by position number in the destination mapping. The syntax is `{{wildcard(position)}}` where `{{wildcard(1)}}` references the first wildcard token, `{{wildcard(2)}}` references the second wildcard token, and so on.
 
-Wildcard tokens may be referenced by position number in the destination mapping using (only for versions 2.8.0 and above of `nats-server`). Syntax: `{{wildcard(position)}}`. E.g. `{{wildcard(1)}}` references the first wildcard token, `{{wildcard(2)}}` references the second wildcard token, etc..
+{% hint style="info" %}
+The older $1, $2 syntax is deprecated. Use  `{{wildcard(1)}}.{{wildcard(2)}}`.
+{% endhint %}
 
-Example: with this transform `"bar.*.*" : "baz.{{wildcard(2)}}.{{wildcard(1)}}"`, messages that were originally published to `bar.a.b` are remapped in the server to `baz.b.a`. Messages arriving at the server on `bar.one.two` would be mapped to `baz.two.one`, and so forth. Try it for yourself using `nats server mapping`.
+For example, the mapping `"bar.*.*" : "baz.{{wildcard(2)}}.{{wildcard(1)}}"` transforms messages that were originally published to `bar.a.b` to `baz.b.a`. Messages arriving at the server on `bar.one.two` would be mapped to `baz.two.one`, and so forth.
 
 ```
 nats server mapping "bar.*.*"  "baz.{{wildcard(2)}}.{{wildcard(1)}}" bar.a.b
 > baz.b.a
 ```
 
-{% hint style="info" %}
-An older style deprecated mapping syntax using `$1`.`$2` en lieu of  `{{wildcard(1)}}.{{wildcard(2)}}` may be seen in other examples.
-{% endhint %}
+## Dropping Subject Tokens
 
-
-
-## Dropping subject tokens
-
-You can drop tokens from the subject by not using all the wildcard tokens in the destination transform, with the exception of mappings defined as part of import/export between accounts in which case _all_ the wildcard tokens must be used in the transform destination. 
+You can drop tokens from a subject by omitting wildcards from the destination. In this example, the first wildcard token is dropped:
 
 ```
 nats server mapping "orders.*.*" "foo.{{wildcard(2)}}" orders.local.order1
@@ -219,12 +243,13 @@ nats server mapping "orders.*.*" "foo.{{wildcard(2)}}" orders.local.order1
 ```
 
 {% hint style="info" %}
-Import/export mapping must be mapped bidirectionally unambiguous.
+This does not apply to import/export mappings between accounts, where all wildcard tokens must be used in the destination.
 {% endhint %}
 
-## Splitting tokens
 
-There are two ways you can split tokens:
+## Splitting Tokens
+
+There are two ways to split tokens: on a separator and at an offset.
 
 ### Splitting on a separator
 
@@ -237,43 +262,54 @@ Examples:
 
 ### Splitting at an offset
 
-You can split a token in two at a specific location from the start or the end of the token using the `SplitFromLeft(wildcard index, offset)` and `SplitFromRight(wildcard index, offset)` transform functions (note that the upper camel case on all subject transform function names is optional you can also use all lowercase function names if you prefer).
+You can split a token in two at a specific location from the start or the end of the token using the transform functions `SplitFromLeft(wildcard index, offset)` and `SplitFromRight(wildcard index, offset)`. 
 
 Examples:
 
 * Split the token at 4 from the left: `nats server mapping "*" "{{splitfromleft(1,4)}}" 1234567` returns `1234.567`.
 * Split the token at 4 from the right: `nats server mapping "*" "{{splitfromright(1,4)}}" 1234567` returns `123.4567`.
 
+Note that the upper camel case on all subject transform function names is optional. We used it in the introduction for readability. You can use all lowercase as done in the examples. 
+
 ## Slicing tokens
 
-You can slice tokens into multiple parts at a specific interval from the start or the end of the token by using the `SliceFromLeft(wildcard index, number of characters)` and `SliceFromRight(wildcard index, number of characters)` mapping functions.
+You can slice tokens into multiple parts at a specific interval from the start or the end of the token by using the mapping functions `SliceFromLeft(wildcard index, number of characters)` and `SliceFromRight(wildcard index, number of characters)`.
 
 Examples:
 
 * Split every 2 characters from the left: `nats server mapping "*" "{{slicefromleft(1,2)}}" 1234567` returns `12.34.56.7`.
 * Split every 2 characters from the right: `nats server mapping "*" "{{slicefromright(1,2)}}" 1234567` returns `1.23.45.67`.
 
-## Deterministic subject token partitioning
+## Deterministic Token Partitioning
 
-Deterministic token partitioning allows you to use subject-based addressing to deterministically divide (partition) a flow of messages where one or more of the subject tokens is mapped into a partition key. Deterministically means, the same tokens are always mapped into the same key. The mapping will appear random and may not be `fair` for a small number of subjects.
+Deterministic token partitioning routes a message to one of a fixed number of destinations (partitions) based on subject tokens. The same token values always map to the same partition number (0 to N-1), making it deterministic. This enables parallel processing while preserving ordering per partition key. 
 
-For example: new customer orders are published on `neworders.<customer id>`, you can partition those messages over 3 partition numbers (buckets), using the `partition(number of partitions, wildcard token positions...)` function which returns a partition number (between 0 and number of partitions-1) by using the following mapping `"neworders.*" : "neworders.{{wildcard(1)}}.{{partition(3,1)}}"`.
+Unlike the preceding mappings, which are direct transformations (either literal or pattern substitution), deterministic partitioning is computed using a hash function. The distribution appears random, but the same token always maps to the same partition. 
+
+With a small number of subjects, partitions may be uneven; distribution tends toward balanced as the number of subjects increases.
+
+A conceptual example:
+
+The subject `orders.customer1` is partitioned to `orders.customer1.0` where:
+
+- Partition key: `customer1` (the input to the hash)
+- Partition number: `0` (the output)
+
+Each time a message with that partition key is published, it is mapped to the same partition.
+
+### Basic Partitioning
+
+Use the function `partition(number of partitions, wildcard positions...)` to assign a partition number (0 to N-1).
+
+For example, to partition customer orders across 3 destinations:
 
 ```
 nats server mapping "neworders.*" "neworders.{{wildcard(1)}}.{{partition(3,1)}}" neworders.customerid1
 > neworders.customerid1.0
 ```
 
-{% hint style="info" %}
-Note that multiple token positions can be specified to form a kind of _composite partition key_. For example, a subject with the form `foo.*.*` can have a partition transform of `foo.{{wildcard(1)}}.{{wildcard(2)}}.{{partition(5,1,2)}}` which will result in five partitions in the form `foo.*.*.<n>`, but using the hash of the two wildcard tokens when computing the partition number.
+Messages published to `neworders.<customer id>` are mapped to `neworders.<customer id>.<0, 1, or 2>`:
 
-```
-nats server mapping "foo.*.*" "foo.{{wildcard(1)}}.{{wildcard(2)}}.{{partition(5,1,2)}}" foo.us.customerid 
-> foo.us.customerid.0
-```
-{% endhint %}
-
-This particular transform means that any message published on `neworders.<customer id>` will be mapped to `neworders.<customer id>.<a partition number 0, 1, or 2>`. i.e.:
 
 | Published on          | Mapped to               |
 | --------------------- | ----------------------- |
@@ -284,42 +320,51 @@ This particular transform means that any message published on `neworders.<custom
 | neworders.customerid5 | neworders.customerid5.1 |
 | neworders.customerid6 | neworders.customerid6.0 |
 
-The transform is deterministic because (as long as the number of partitions is 3) 'customerid1' will always map to the same partition number. The mapping is hash-based, its distribution is random but tends towards 'perfectly balanced' distribution (i.e. the more keys you map the more the number of keys for each partition will tend to converge to the same number).
 
-You can partition on more than one subject wildcard token at a time, e.g.: `{{partition(10,1,2)}}` distributes the union of token wildcards 1 and 2 over 10 partitions.
+### Composite Partition Keys
+
+You can partition on multiple tokens to create a composite key. For example, `{{partition(5,1,2)}}` hashes both wildcard tokens together:
+
+```
+nats server mapping "foo.*.*" "foo.{{wildcard(1)}}.{{wildcard(2)}}.{{partition(5,1,2)}}" foo.us.customerid
+> foo.us.customerid.0
+```
 
 | Published on | Mapped to |
 | ------------ | --------- |
 | foo.1.a      | foo.1.a.1 |
 | foo.1.b      | foo.1.b.0 |
-| foo.2.b      | foo.2.b.9 |
+| foo.2.b      | foo.2.b.4 |
 | foo.2.a      | foo.2.a.2 |
 
-What this deterministic partition transform enables is the distribution of the messages that are subscribed to using a single subscriber (on `neworders.*`) into three separate subscribers (respectively on `neworders.*.0`, `neworders.*.1` and `neworders.*.2`) that can operate in parallel.
 
-```
-nats server mapping "foo.*.*" "foo.{{wildcard(1)}}.{{wildcard(2)}}.{{partition(3,1,2)}}"
-```
+### Parallel processing
 
-### When is deterministic partitioning uselful
+Deterministic token partitioning enables distributing messages from a single subject, such as `neworders.*`, across multiple parallel subscribers, such as `neworders.*.0`, `neworders.*.1`, `neworders.*.2`. Each subscriber handles roughly one-third of the traffic while maintaining order for its partition keys.
 
-The core NATS queue-groups and JetStream durable consumer mechanisms to distribute messages amongst a number of subscribers are partition-less and non-deterministic, meaning that there is no guarantee that two sequential messages published on the same subject are going to be distributed to the same subscriber. While in most use cases a completely dynamic, demand-driven distribution is what you need, it does come at the cost of guaranteed ordering because if two subsequent messages can be sent to two different subscribers which would then both process those messages at the same time at different speeds (or the message has to be re-transmitted, or the network is slow, etc.) and that could result in potential 'out of order' message delivery.
 
-This means that if the application requires strictly ordered message processing, you need to limit distribution of messages to 'one at a time' (per consumer/queue-group, i.e. using the 'max acks pending' setting), which in turn hurts scalability because it means no matter how many workers you have subscribed, only one is doing any processing work at a time.
+### When is deterministic partitioning useful
 
-Being able to evenly split (i.e. partition) subjects in a deterministic manner (meaning that all the messages on a particular subject are always mapped to the same partition) allows you to distribute and scale the processing of messages in a subject stream while still maintaining strict ordering per subject. For example, inserting a partition number as a token in the message subject as part of the stream definition and then using subject filters to create a consumer per partition (or set of partitions).
+Core NATS queue groups and JetStream durable consumers distribute messages without guaranteeing that sequential messages on the same subject go to the same subscriber. This behavior is preferred for most use cases, but can result in out-of-order processing when messages are handled by different workers at different speeds.
 
-Another scenario for deterministic partitioning is in the extreme message publication rate scenarios where you are reaching the limits of the throughput of incoming messages into a stream capturing messages using a wildcard subject. This limit can be ultimately reached at very high message rate due to the fact that a single nats-server process is acting as the RAFT leader (coordinator) for any given stream and can therefore become a limiting factor. In that case, distributing (i.e. partitioning) that stream into a number of smaller streams (each one with its own RAFT leader and therefore all these RAFT leaders are spread over all of the JetStream-enabled nats-servers in the cluster rather than a single one) in order to scale.
+To guarantee ordering without partitioning, you would need to limit processing to one message at a time (that is, max acks pending = 1), which hinders scalability.
 
-Yet another use case where deterministic partitioning can help is if you want to leverage local data caching of data (context or potentially heavy historical data for example) that the subscribing process need to access as part of the processing of the messages.
+Deterministic partitioning addresses this by ensuring that all messages with the same partition key go to the same destination, allowing you to scale the number of subscribers/consumers while preserving order per key.
 
-## Weighted mappings
+Common use cases for deterministic partitioning:
+
+- Ordered processing at scale: Partition by a key (such as customer ID), then create one consumer per partition. Each consumer processes its partition in order, and multiple consumers work in parallel.
+- High-throughput streams: At extreme message rates, a single stream's RAFT leader can become a bottleneck. Partitioning across multiple streams distributes the load across multiple RAFT leaders.
+- Local data caching: When processing requires access to cached context or historical data, partitioning ensures related messages always go to the same worker, which can maintain a local cache.
+
+
+## Weighted Mappings
 
 Traffic can be split by percentage from one subject transform to multiple subject transforms.
 
 ### For A/B testing or canary releases
 
-Here's an example for canary deployments, starting with version 1 of your service.
+Here is an example for canary deployments, starting with version 1 of your service.
 
 Applications would make requests of a service at `myservice.requests`. The responders doing the work of the server would subscribe to `myservice.requests.v1`. Your configuration would look like this:
 
@@ -352,7 +397,7 @@ Traffic shaping is also useful in testing. You might have a service that runs in
 
 `myservice.requests.*: [{ destination: myservice.requests.{{wildcard(1)}}, weight: 80% }, { destination: myservice.requests.fail.{{wildcard(1)}}, weight: 20% }`
 
-### For artificial loss
+### For artificial loss (chaos testing)
 
 Alternatively, introduce loss into your system for chaos testing by mapping a percentage of traffic to the same subject. In this drastic example, 50% of the traffic published to `foo.loss.a` would be artificially dropped by the server.
 
@@ -362,11 +407,12 @@ You can both split and introduce loss for testing. Here, 90% of requests would g
 
 `myservice.requests: [{ destination: myservice.requests.v3, weight: 90% }, { destination: myservice.requests.v3.fail, weight: 8% }]` the remaining 2% is "lost"
 
-## Cluster scoped mappings
 
-If you are running a super-cluster you can define transforms that apply only to messages being published from a specific cluster.
+## Cluster Scoped Mappings
 
-For example if you have 3 clusters named `east` `central` and `west` and you want to map messages published on `foo` in the `east` cluster to `foo.east`, those published in the `central` cluster to `foo.central` and so on for `west` you can do so by using the `cluster` keyword in the mapping source and destination.
+If you are running a supercluster you can define transforms that apply only to messages being published from a specific cluster.
+
+For example, consider a supercluster deployment comprising 3 clusters named `east` `central` and `west`. You want to map messages published on `foo` in the `east` cluster to `foo.east`, those published in the `central` cluster to `foo.central`, and those in the `west` on `foo.west`. You can do this by using the `cluster` keyword in the mapping source and destination.
 
 ```
 mappings = {
@@ -378,20 +424,21 @@ mappings = {
 }
 ```
 
-This means that the application can be portable in terms of deployment and does not need to be configured with the name of the cluster it happens to be connected in order to compose the subject: it just publishes to `foo` and the server will map it to the appropriate subject based on the cluster it's running in.
+This means that the application can be portable in terms of deployment and does not need to be configured with the name of the cluster it is connected to compose the subject. The application publishes to `foo` and the server will map it to the appropriate subject based on the cluster it is running in.
 
-## Subject mapping and transforms in streams
 
-You can define subject mapping transforms as part of the stream configuration.
+## Subject Mapping and Transforms In Streams
 
-Transforms can be applied in multiple places in the stream configuration:
+You can define subject mapping transforms as part of the stream configuration in multiple places, including:
 
-* You can apply a subject mapping transformation as part of a stream mirror
-* You can apply a subject mapping transformation as part of a stream source
-* You can apply an overall stream ingress subject mapping transformation that applies to all matching messages regardless of how they are ingested into the stream
-* You can also apply a subject mapping transformation as part of the re-publishing of messages
+* Stream ingress
+* Stream mirror
+* Stream source
+* Stream republishing
 
-Note that when used in Mirror, Sources or Republish, the subject transforms are filters with optional transformation, while when used in the Stream configuration it only transforms the subjects of the matching messages and does not act as a filter.
+Note that when used in Mirror, Sources or Republish, the subject transforms are filters with optional transformation. When used in the Stream configuration for ingress it only transforms the subjects of the matching messages and does not act as a filter.
+
+For example, the following stream configuration example in JSON uses `subject_transform` at the top level to transform messages arriving directly on `orders.local.*`. Within the `sources` block, `subject_transforms` transforms messages being sourced from the `other_orders` stream. Lastly, the `republish` block maps messages from `orders.*` to `orders.trace.*`.
 
 ```
 {
@@ -414,16 +461,15 @@ Note that when used in Mirror, Sources or Republish, the subject transforms are 
   "republish": [
     {
       "src": "orders.*",
-      "dest": "orders.trace.{{wildcard(1)}}""
+      "dest": "orders.trace.{{wildcard(1)}}"
     }
   ]
     
 }
 ```
-{% hint style="info" %}
-For `sources` and `republish` transforms the `src` expression will act as a filter. Non-matching subjects will be ignored.
 
-For the stream level `subject_transform` non-matching subjects will stay untouched.
+{% hint style="info" %}
+For the stream level `subject_transform` non-matching subjects will stay untouched. For `sources` and `republish` transforms the `src` expression will act as a filter. Non-matching subjects will be ignored.
 {% endhint %}
 
 ![](../assets/images/stream-transform.png)
